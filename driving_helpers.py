@@ -3,9 +3,9 @@
 import veluna             # Veluna(aitinoai)의 메인 라이브러리, 로봇 제어 API
 import torch              # PyTorch: 딥러닝 모델 처리용(이미지 -> 신경망 -> 예측)
 import cv2                # OpenCV: 이미지 처리용(영상처리 + 시각화)
-import numpy as np        # 수학 연산용
-import time               # 시간 제어용
-import logging            # 로그 메시지 관리용(INFO, WARNING, ERROR)
+import numpy as np        # 수학 연산용(이미지 행렬 및 수치 연산)
+import time               # 시간 제어용(동작 및 대기 시간 제어)
+import logging            # 로그 메시지 관리용(INFO, WARNING, ERROR 메시지 관리)
 from ultralytics import YOLO    # YOLO: 객체 인식 및 차선 분할 모델 로드용(객체 감지 + 분할)
 
 # ===== 설정값 정의 =====
@@ -20,8 +20,9 @@ ROW_STEP = 10     # 중심선 샘플링 간격
 THICK = 2         # 중심선 두께
 ALPHA = 0.4       # 마스크 투명도
 
-seg_model = YOLO("lane5.pt")    # 객체 인식 모델 이름
-obj_model = YOLO("object4.pt")  # 차선 분할 모델 이름
+# YOLO 커스텀 학습 모델
+seg_model = YOLO("lane5.pt")    # 차선 영역 분할 모델 가중치 파일 로드
+obj_model = YOLO("object4.pt")  # 신호등 및 표지판 탐지 모델 가중치 파일 로드
 colors = None   # 객체 감지용 색상 캐시
 
 # ===== 함수 정의 =====
@@ -122,14 +123,12 @@ def get_traffic_mode(cropped):
     brightest_index = brightness_values.index(max(brightness_values))
     # 세 구역 중 가장 밝은(명도 평균값이 가장 큰) 구역의 인덱스(0, 1, 2)를 탐색
     
-    #return ["stop", "slow", "go"][brightest_index] 
-    # 인덱스 결과에 따라 모드 매칭 (0: 정지, 1: 서행, 2: 주행)
-    
+    # [고도화 반영] 분석된 신호등 색상 인덱스 결과에 따라 모드 매칭하여 동적 반환
     # 0: 상단(Red/Stop), 1: 중단(Yellow/Slow), 2: 하단(Green/Go)
     return ["stop", "slow", "go"][brightest_index]
 
-    # 현장 실습 당시 신호등인식 센서 환경에 따라 
-    # 항상 통과하도록 'return "go"'로 임시 고정하여 테스트를 진행함.
+    # ※ 현장 실습 당시 신호등인식 센서 환경 및 미션 패스 조건에 따라 
+    # 항상 통과하도록 'return "go"'로 임시 고정하여 테스트를 진행 완료함.
 
 
 # ---------------------------------------------------------------------------------
@@ -149,11 +148,9 @@ def detect_objects(frame, angles, distances):
     distances = np.array(distances)
 
     # 2. 카메라 이미지로 객체 인식 수행
-    # frame을 object_model에 넣어 YOLO 같은 탐지 모델 결과를 받아옴
-    # 결과에는 박스 위치, 클래스 id, 신뢰도 등이 들어있음
-    obj_results = veluna.ai.get_model_output(frame, object_model)
+    obj_results = obj_model(frame)
 
-    # 3. 클래스 별 색상 초기화(최초1회)
+    # 3. 클래스 별 색상 초기화(최초 1회)
     # colors가 아직 없고(obj_results가 존재할 때만) 클래스 id마다 
     # 랜덤 색상을 한번만 생성(같은 클래스는 같은 색으로 표시 가능)
     if colors is None and obj_results:
@@ -196,11 +193,6 @@ def detect_objects(frame, angles, distances):
             cv2.rectangle(out, (x1, y1), (x2, y2), color, 2)
             # 라벨 텍스트 표시
             cv2.putText(out, label, (x1, y1 - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 2)
-            # (x1, y1 - 10) : 박스 위쪽에 텍스트 표시
-            # cv2.FONT_HERSHEY_SIMPLEX : 글꼴
-            # 0.5 : 글자 크기
-            # color : 글자색
-            # 2 : 글자두께
 
             # 8. 객체 종류에 따라 모드 결정
             # 빨간 신호등이면 정지
@@ -243,7 +235,7 @@ def detect_objects(frame, angles, distances):
 # 차선 인식 및 조향값 계산
 
 def detect_lane(frame):
-    seg_results = veluna.ai.get_model_output(frame, segmentation_model)
+    seg_results = seg_model(frame)
     r = seg_results[0]
     out = frame.copy()
     steer = 0
@@ -337,13 +329,13 @@ def control_robot(mode, steer):
 # 로봇의 주행 모드(Stop, Slow 등)와 속도/조향 제어값을 최종 결정
 
 def process_frame(frame, angles, distances):
-    obj_out, mode, small5, is_symmetrical = detect_objects(frame, angles, distances)
+    obj_out, mode, small10, is_symmetrical = detect_objects(frame, angles, distances)
     lane_out, steer = detect_lane(obj_out)
 
     # 정보 표시
     cv2.putText(lane_out, f"mode: {mode}", (10, 90),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 255), 2)
-    cv2.putText(lane_out, f"lidar: {small5:.1f}", (10, 120),
+    cv2.putText(lane_out, f"lidar: {small10:.1f}", (10, 120),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 255), 2)
     cv2.putText(lane_out, f"symm: {is_symmetrical}", (10, 150),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 255), 2)
